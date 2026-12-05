@@ -1396,7 +1396,57 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
         return 2
 
-    # Hard Circuit Breaker #2: Concurrency Guard
+    # Hard Circuit Breaker #2: Stagnation (never bypassed by --force)
+    stagnant_rounds = int(state.get("stagnant_rounds", 0))
+    stagnant_limit = int(state.get("stagnant_limit", 2))
+    if stagnant_limit > 0 and stagnant_rounds >= stagnant_limit:
+        emit_report(
+            {
+                "status": "STAGNATION_DETECTED",
+                "round": current_round,
+                "max_rounds": max_rounds,
+                "thread_id": thread_id,
+                "thread_name": state.get("thread_name", ""),
+                "stagnant_rounds": stagnant_rounds,
+                "stagnant_limit": stagnant_limit,
+                "alerts": [
+                    f"Refused dispatch: stagnation limit reached ({stagnant_rounds}/{stagnant_limit})."
+                ],
+                "next_step_hint": (
+                    "Do NOT auto-retry. Summarize the stagnation evidence to the user. "
+                    "Only run `codex_bridge.py reset` after explicit user approval."
+                ),
+            },
+            as_json=args.json,
+        )
+        return 2
+
+    # Concurrency guards: pending observation, active turn, and queued work
+    pending = state.get("pending_run")
+    if pending and not args.force:
+        pending_turn_id = pending.get("pending_turn_id")
+        emit_report(
+            {
+                "status": "THREAD_BUSY",
+                "round": current_round,
+                "max_rounds": max_rounds,
+                "thread_id": thread_id,
+                "thread_name": state.get("thread_name", ""),
+                "turn_id": pending_turn_id,
+                "alerts": [
+                    f"Bridge still has pending round {pending.get('round', '?')}"
+                    + (f" (turn {pending_turn_id})" if pending_turn_id else "")
+                    + "; refused duplicate dispatch."
+                ],
+                "next_step_hint": (
+                    "Run `codex_bridge.py wait` to resume observing this same round. "
+                    "Use --force only if you explicitly intend to override the pending record."
+                ),
+            },
+            as_json=args.json,
+        )
+        return 3
+
     latest_turn = get_latest_turn(thread_id)
     if latest_turn and latest_turn["status"] == "inProgress" and not args.force:
         emit_report(
@@ -1413,6 +1463,28 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "next_step_hint": (
                     "Run `codex_bridge.py wait` to wait for the active turn instead of queueing "
                     "a competing message (or pass --force if you intentionally want to queue behind it)."
+                ),
+            },
+            as_json=args.json,
+        )
+        return 3
+
+    queued_count = get_queued_items_count(thread_id)
+    if queued_count > 0 and not args.force:
+        emit_report(
+            {
+                "status": "THREAD_BUSY",
+                "round": current_round,
+                "max_rounds": max_rounds,
+                "thread_id": thread_id,
+                "thread_name": state.get("thread_name", ""),
+                "queued_items": queued_count,
+                "alerts": [
+                    f"Codex thread still has {queued_count} queued message(s) waiting to start; refused duplicate dispatch."
+                ],
+                "next_step_hint": (
+                    "Run `codex_bridge.py wait` to observe the existing work. "
+                    "Use --force only if you explicitly intend to queue another message."
                 ),
             },
             as_json=args.json,

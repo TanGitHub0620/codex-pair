@@ -1,6 +1,12 @@
+<div align="center">
+
+<img src="./docs/images/banner.png" alt="codex-pair banner" width="100%" />
+
 # codex-pair
 
-A split-screen pair programming bridge: Antigravity plans and reviews, while Codex Desktop implements bounded task specifications and runs verification.
+**Two agents. One clear spec. A reviewable result.**
+
+Antigravity plans and reviews. Codex Desktop implements and tests. The bridge keeps each round bounded and resumable.
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -9,18 +15,40 @@ A split-screen pair programming bridge: Antigravity plans and reviews, while Cod
 [![Zero Dependencies](https://img.shields.io/badge/runtime-stdlib--only-blue)](./scripts/codex_bridge.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](./LICENSE)
 
+[Quick Start](#quick-start) · [Architecture](#architecture) · [Detection](#detection) · [CLI](#cli) · [Exit Codes](#exit-codes) · [Limitations](#limitations)
+
+</div>
+
 ## Why codex-pair / Core Principles
 
-Two agents can help each other when responsibility, scope, and evidence stay clear. codex-pair turns that collaboration into explicit rounds rather than an unbounded exchange of prompts.
+- **One spec per round.** Keep scope and mandatory checks in a local `task.md`.
+- **Clear ownership.** One agent implements; another reviews and independently verifies.
+- **One background command.** Receive completion or approval notifications through Antigravity.
+- **Resume after approval.** `wait` observes the same round without sending another task.
+- **Bounded dispatch.** Round/stagnation caps and pending/active/queue guards stop accidental loops.
+- **Local, stdlib-only tooling.** No Python runtime dependencies; bridge artifacts stay Git-ignored.
 
-1. **Single Writer.** Codex owns business code edits. Antigravity explores the codebase, specifies the change, reviews the diff, and independently runs verification. Avoid concurrent edits to the same implementation.
-2. **Spec-Driven Dispatch.** Put the goal, allowed/forbidden files, constraints, mandatory verification commands, and report format in `<project>/.codex-bridge/task.md`. The bridge queues a short instruction pointing to that file instead of embedding the entire specification in a CLI argument.
-3. **Event-Driven Background Execution / Zero Polling.** Antigravity launches one background `run` or `wait` command and receives its completion notification. It should not repeatedly call status tools while waiting. The Python bridge itself checks local hooks/SQLite/rollout files once per second; this principle does not mean the bridge has no internal polling.
-4. **Independent Verification.** A final agent message is evidence to review, not acceptance by itself. Inspect actual changes and run the specified commands before accepting a round or drafting the next one.
-5. **Hard Circuit Breakers.** Enforce the round cap, reject an active turn by default, and stop on approval/timeout/failure signals. Stagnation checks apply at terminal completion; three missing pre-dispatch guards are documented below.
+### How the workflow compares
 
-Bridge state, task files, and reports live under `.codex-bridge/`. Its generated `.gitignore` contains `*`, keeping bridge artifacts out of ordinary Git tracking. This does not remove artifacts that were already tracked. Git ground-truth reporting falls back to a filesystem snapshot when a Git repository is unavailable.
+| Concern | codex-pair | Manual copy and paste | Single-agent long chat loop |
+| --- | --- | --- | --- |
+| Scope control | Versionable task file with allowed files and checks | You carry and reconcile the specification | Scope stays in conversation context |
+| Monitoring overhead | One background command and a completion wakeup | Check progress and transfer results manually | Usually return to the same chat for updates |
+| Approval recovery | Resume the current round with `wait` | Manually reconnect task and result | Continue within the same agent session |
+| Independent verification | Separate reviewer plus explicit commands | You arrange the review and checks | Same agent unless another reviewer is added |
+| Circuit breakers | Round/stagnation caps and busy-work guards | Manual checklist or convention | Prompt convention unless controls are added |
 
+### Five collaboration rules
+
+1. **Single Writer:** Codex edits business code; Antigravity specifies and reviews.
+2. **Spec-Driven Dispatch:** write a goal, file scope, constraints, verification commands, and report format in `task.md`.
+3. **Event-Driven Background Execution / Zero Polling:** launch one host background command and wait for its completion notification.
+4. **Independent Verification:** inspect changes and run checks before accepting the result.
+5. **Hard Circuit Breakers:** stop on cap, stagnation, approval, timeout, or failure signals; reset only with user direction.
+
+State, tasks, and reports live under `.codex-bridge/`, whose generated `.gitignore` contains `*`. Git ground-truth reporting falls back to a filesystem snapshot outside a Git repository.
+
+<a id="architecture"></a>
 ## Architecture & Pairing Loop
 
 ```mermaid
@@ -58,6 +86,7 @@ sequenceDiagram
 
 The bridge returns reports and process exit codes. Antigravity's host supplies the background-command wakeup; the script does not send its own desktop notification or grant permissions.
 
+<a id="detection"></a>
 ## Triple-Layer Completion & Approval Detection
 
 | Layer | Source and behavior |
@@ -72,6 +101,37 @@ Baselines record existing turn IDs and hook/rollout offsets before dispatch, pre
 
 The hook sanitizes the event filename and truncates `tool_input` after 600 characters and the final-message excerpt after 1,200 characters, adding a truncation suffix. Logs can still contain command inputs, paths, and message excerpts; they are not credential-redacted. Keep private logs out of published material and replace credentials with `<REDACTED>` before sharing.
 
+<details open>
+<summary>A report you can review</summary>
+
+Illustrative output with a fictional thread, files, and timings. A Git workspace shows `GIT GROUND TRUTH`; this example uses the filesystem fallback.
+
+```text
+=== CODEX BRIDGE REPORT ===
+STATUS: COMPLETED
+ROUND: 2/5
+THREAD: 00000000-0000-4000-8000-000000000001 (demo-project)
+DURATION_SEC: 3.2
+SIGNAL_SOURCE: sqlite
+CODE_CHANGED: True
+
+--- CODEX FINAL MESSAGE ---
+Implemented the scoped change and ran its verification.
+
+--- COMMANDS EXECUTED (1/1) ---
+- [exit=0 | 1200ms] python -m pytest -q
+
+--- WORKSPACE FILE CHANGES (non-git snapshot) ---
+added: tests/test_example.py
+modified: src/example.py
+
+--- NEXT STEP HINT ---
+Independently inspect the changes and run the specified checks.
+```
+
+</details>
+
+<a id="quick-start"></a>
 ## Quick Start & Setup
 
 ### Prerequisites and checkout
@@ -147,6 +207,7 @@ python $BRIDGE reset --project "$PROJECT" --max-rounds 5
 
 For Antigravity orchestration, [SKILL.md](./SKILL.md) specifies the host's `run_command` settings `IsDaemon=false`, `WaitMsBeforeAsync=5000`, and `NotificationTimeoutSeconds=660`. Launch one `run`/`wait`, stop making polling calls after it backgrounds, and let the host wake the reviewer. These are host-tool settings, not Python CLI flags. If you increase bridge timeouts, adjust the host notification window accordingly.
 
+<a id="cli"></a>
 ## CLI Reference
 
 All six subcommands are invoked as `python scripts/codex_bridge.py COMMAND ...`. Use `--help` or `COMMAND --help` for parser help. Time values are seconds.
@@ -157,13 +218,14 @@ All six subcommands are invoked as `python scripts/codex_bridge.py COMMAND ...`.
 | `bind` | Required `--thread`; `--project .`; `--max-rounds 5`; `--timeout 600`; `--idle-timeout 240`; `--queue-start-timeout 45`; `--stagnant-limit 2`. Creates/replaces binding state and creates a task template only if missing. |
 | `status` | `--project .`; `--json` (default false). Shows binding, counters, pending flag, latest turn, queued count, executable/hook discovery, and workspace evidence. |
 | `reset` | `--project .`; `--max-rounds` defaults to no change. Resets round/stagnation/error counters and clears pending state while keeping the bound thread. It does not cancel a Desktop turn or clear the actual queue. |
-| `run` | `--project .`; `--task-file ""` selects `.codex-bridge/task.md`; `--message ""` overrides the task-file flow; `--timeout` and `--idle-timeout` default to bound settings. Boolean flags default false: `--no-resume`, `--force`, `--dry-run`, `--json`. `--force` bypasses only the active-turn check, not the round cap. |
+| `run` | `--project .`; `--task-file ""` selects `.codex-bridge/task.md`; `--message ""` overrides the task-file flow; `--timeout` and `--idle-timeout` default to bound settings. Boolean flags default false: `--no-resume`, `--force`, `--dry-run`, `--json`. `--force` bypasses pending/active/queue checks, never round or stagnation caps. |
 | `wait` | `--project .`; `--timeout` and `--idle-timeout` default to bound settings; `--json` defaults false. Resumes pending/current work without dispatching. Queue-start timeout comes from the binding. |
 
 Thread resolution accepts an exact UUID, exact `/rename` name, exact title, a unique UUID prefix of at least six characters, or a unique active-thread name/title substring. Ambiguous prefixes/substrings raise errors. Exact name/title matches prefer active threads, then the latest update.
 
 `run` calls `codex queue --thread ... --resume --message ...`; `--no-resume` omits `--resume`. The queue subprocess has a 60-second timeout. Bound wait defaults are 600 seconds total, 240 seconds without activity, 45 seconds waiting for a new turn, and a stagnation limit of two terminal rounds. These do not impose a deadline on a Codex task after the bridge returns; timeout/approval exits preserve pending work for `wait`.
 
+<a id="exit-codes"></a>
 ## Exit Codes & Status Reference
 
 Read both the process exit code and report `status`/`alerts`; some utility commands print plain text or JSON summaries without a `STATUS` field.
@@ -172,35 +234,55 @@ Read both the process exit code and report `status`/`alerts`; some utility comma
 | --- | --- | --- |
 | `0` | `COMPLETED`; successful utility commands, dry run, or `wait` with nothing pending can also return 0 without a status report. | Independently verify completion; inspect alerts before starting another round. |
 | `1` | Handled setup/input failures such as a missing binding/project/task, invalid thread selection in `bind`, or missing executable; usually `ERROR:` text, no structured status. | Correct the setup or specification; do not treat it as task completion. |
-| `2` | `CIRCUIT_BREAKER_MAX_ROUNDS`; a terminal `COMPLETED` report can also return 2 when it includes a `STAGNATION_DETECTED` alert. | Stop automatic dispatch. Ask the user before `reset`. |
-| `3` | `THREAD_BUSY`, `NEED_HUMAN_APPROVAL`, `QUEUED_NOT_STARTED`, `IDLE_TIMEOUT`, `TIMEOUT`. | Inspect Desktop and the report, obtain the required user action, then use `wait` for existing work. |
+| `2` | `CIRCUIT_BREAKER_MAX_ROUNDS` or pre-dispatch `STAGNATION_DETECTED`; a terminal `COMPLETED` report can also return 2 with a stagnation alert. | Stop automatic dispatch. Ask the user before `reset`; `--force` cannot bypass these caps. |
+| `3` | `THREAD_BUSY` for an active Turn, pending round, or nonempty queue; also `NEED_HUMAN_APPROVAL`, `QUEUED_NOT_STARTED`, `IDLE_TIMEOUT`, `TIMEOUT`. | Inspect Desktop and the report, obtain the required user action, then use `wait` for existing work. |
 | `4` | `QUEUE_FAILED`, `CODEX_FAILED`, `CODEX_INTERRUPTED`. | Inspect queue output/error details and consult the user before retrying. |
 
-`STAGNATION_DETECTED` and `MAX_ROUNDS_REACHED` are **alerts**, not standalone `status` values in the current implementation. Reaching the cap during a completed round adds `MAX_ROUNDS_REACHED` without necessarily changing exit 0; the next `run` is blocked. Stagnation changes a successful terminal exit to 2, while failed/interrupted exits remain 4. Argparse usage errors can also exit 2 without a circuit-breaker report, and uncaught runtime errors are not guaranteed to produce a structured report.
+`STAGNATION_DETECTED` is both a pre-dispatch status and a terminal stagnation alert. The pre-dispatch check applies when `stagnant_limit > 0` and the count reaches that limit. `MAX_ROUNDS_REACHED` remains an alert: hitting the cap during completion adds it without necessarily changing exit 0; the next `run` is blocked. Terminal stagnation changes a successful exit to 2, while failed/interrupted exits remain 4. Argparse usage errors can also exit 2 without a circuit-breaker report; uncaught runtime errors may produce a traceback instead of a report.
 
+<a id="limitations"></a>
 ## Platform Scope & Known Limitations
 
-The integration targets **Windows with Codex Desktop**, where it has been used on a real project. The Ubuntu/Windows test matrix covers isolated Python behavior; it is not proof of live Desktop integration on every platform. Discovery and path handling contain Windows-specific assumptions.
+**Desktop integration is validated on Windows.** CI covers isolated Python behavior on Ubuntu and Windows; discovery and path handling retain Windows-specific assumptions.
 
-The bridge reads Codex Desktop's internal SQLite schemas and uses its local queue CLI. Upstream schema/command changes can require adaptation. Legacy JSONL is a limited fallback, not a guarantee of compatibility with every Desktop release or compressed transcript. `hooks_installed()` checks for the two event keys, not the validity of every configured command.
+**The local Desktop schema is an integration boundary.** Upstream SQLite or queue-CLI changes may require adaptation. Legacy JSONL covers uncompressed completion events. `hooks_installed()` checks event keys; review the actual Hook commands during setup.
 
-Three required pre-dispatch guards are **not implemented**, tracked as strict expected failures in [test_codex_bridge.py](./tests/test_codex_bridge.py):
+### Dispatch protection
 
-| Missing guard | Current behavior / operational consequence |
-| --- | --- |
-| `stagnant_rounds >= stagnant_limit` before dispatch | Checked when terminal rounds finish, not at entry to `cmd_run`; a caller that ignores the prior exit can dispatch again. |
-| Existing `pending_run` | Not rejected before a new `run`; another successful dispatch can replace the pending record. Resume with `wait` instead. |
-| Nonempty `queued_items` | Counts appear in status and queue-start timeout reports, but a queued item alone does not prevent another dispatch. |
+| Guard before `cmd_run` dispatch | Result | `--force` |
+| --- | --- | --- |
+| Round cap reached | `CIRCUIT_BREAKER_MAX_ROUNDS`, exit 2 | Cannot bypass |
+| Stagnation reaches a positive configured limit | `STAGNATION_DETECTED`, exit 2 | Cannot bypass |
+| Existing `pending_run` | `THREAD_BUSY`, exit 3 | Explicit bypass |
+| Latest Turn is `inProgress` | `THREAD_BUSY`, exit 3 | Explicit bypass |
+| Nonempty `queue_1.sqlite` queue for this thread | `THREAD_BUSY`, exit 3 | Explicit bypass |
 
-Strict `xfail` keeps these defects visible; an unexpected pass fails the test so the marker must be revisited when a fix lands. A passing CI job does not mean these guards exist. Use one orchestrator per project and respect every returned stop/approval/failure signal. State writes use atomic replacement but there is no cross-process dispatch lock.
+Rejected dispatches leave persisted state and task archives unchanged. `--force` intentionally allows another message despite busy work and can replace the bridge's pending record; it does not approve permissions or cancel previous work. Guard and force behavior is covered by [test_codex_bridge.py](./tests/test_codex_bridge.py).
 
-Other boundaries: default task-file wrapper text is Chinese; use `--message` for an English instruction. Dry runs can write task archives. Resetting clears bridge pending state without cancelling real work. Non-Git workspace fingerprints use file size and modification time rather than hashing every file's contents. Completion signals and reported commands do not replace code review or verification.
+Use one orchestrator per project: state replacement is atomic, but dispatch has no cross-process lock. If a queued item has not started and no pending record exists, inspect Desktop first; `wait` attaches only to pending work or an `inProgress` Turn.
+
+<details>
+<summary>Execution and recovery details</summary>
+
+- Antigravity's outer workflow uses one background command and a completion wakeup. The bridge internally checks local files/SQLite once per second.
+- The default task-file wrapper is Chinese; `--message` supplies a custom English instruction.
+- An idle `--dry-run` keeps counters unchanged but can archive the task. The same dispatch guards apply to dry runs.
+- Resetting clears bridge pending state without cancelling real work or clearing the queue.
+- Non-Git fingerprints use file size and modification time rather than hashing every file body.
+- `.codex-bridge/.gitignore` prevents ordinary tracking of new bridge artifacts; it does not untrack existing files.
+- Hook/legacy completion carries fewer details than SQLite. Review actual changes and independently run the verification commands.
+
+</details>
 
 ## Repository Structure & Development
 
 ```text
 codex-pair/
 ├── SKILL.md                      # Antigravity orchestration workflow
+├── .gitattributes                # LF text and binary PNG handling
+├── docs/images/
+│   ├── banner.png                # README hero
+│   └── social-preview.png        # repository sharing image
 ├── scripts/
 │   ├── codex_bridge.py            # dispatch, observation, state and reports
 │   └── codex_hook.py              # fail-open lifecycle event recorder
@@ -229,7 +311,7 @@ python -m py_compile scripts/codex_bridge.py scripts/codex_hook.py
 pytest -q
 ```
 
-[CI](https://github.com/TanGitHub0620/codex-pair/actions/workflows/ci.yml) defines `ubuntu-latest` / `windows-latest` × Python `3.11` / `3.13`, runs syntax compilation, then `python -m pytest -q`. Tests use temporary `CODEX_HOME` directories and synthetic SQLite databases, never the real `~/.codex` databases. Bridge subprocess calls/discovery are mocked; the actual subprocess smoke test runs only the Hook with its temporary home. Virtual clocks avoid real approval/timeout sleeps. Three strict `xfail` cases track the guard gaps above.
+[CI](https://github.com/TanGitHub0620/codex-pair/actions/workflows/ci.yml) defines `ubuntu-latest` / `windows-latest` × Python `3.11` / `3.13`, runs syntax compilation, then `python -m pytest -q`. Tests use temporary `CODEX_HOME` directories and synthetic SQLite databases, never the real `~/.codex` databases. Bridge subprocess calls/discovery are mocked; the actual subprocess smoke test runs only the Hook with its temporary home. Virtual clocks avoid real approval/timeout sleeps. Dispatch-guard tests assert exit codes, report statuses, unchanged rejected state/archives, and explicit force semantics.
 
 ## Real-World Usage & License
 

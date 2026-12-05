@@ -238,12 +238,14 @@ def run_args(bridge, project, *options):
     return bridge.build_parser().parse_args(["run", "--project", str(project), "--message", "Synthetic task", "--json", *options])
 
 
-def test_round_cap_refuses_dispatch_with_exit_two(bridge, bound_project, capsys):
+@pytest.mark.parametrize("force", [False, True])
+def test_round_cap_refuses_dispatch_with_exit_two(bridge, bound_project, capsys, force):
     project, _ = bound_project
     state = bridge.load_state(project)
     state["round"] = state["max_rounds"]
     bridge.save_state(project, state)
-    assert bridge.cmd_run(run_args(bridge, project)) == 2
+    options = ("--force",) if force else ()
+    assert bridge.cmd_run(run_args(bridge, project, *options)) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "CIRCUIT_BREAKER_MAX_ROUNDS"
     assert bridge.load_state(project) == state
     bridge.subprocess.run.assert_not_called()
@@ -268,12 +270,12 @@ def test_dry_run_never_increments_round_or_launches_process(bridge, bound_projec
     bridge.subprocess.run.assert_not_called()
 
 
-@pytest.mark.parametrize("guard,expected_code", [
-    pytest.param("stagnation", 2, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason="cmd_run has no pre-dispatch stagnation guard")),
-    pytest.param("pending", 3, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason="cmd_run does not reject existing pending_run")),
-    pytest.param("queue", 3, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason="cmd_run does not check queued_items before dispatch")),
+@pytest.mark.parametrize("guard,expected_code,expected_status", [
+    ("stagnation", 2, "STAGNATION_DETECTED"),
+    ("pending", 3, "THREAD_BUSY"),
+    ("queue", 3, "THREAD_BUSY"),
 ])
-def test_required_missing_dispatch_guards(bridge, bound_project, store, monkeypatch, capsys, guard, expected_code):
+def test_pre_dispatch_guards(bridge, bound_project, store, capsys, guard, expected_code, expected_status):
     project, identity = bound_project
     state = bridge.load_state(project)
     if guard == "stagnation":
@@ -283,13 +285,71 @@ def test_required_missing_dispatch_guards(bridge, bound_project, store, monkeypa
     else:
         store.execute("queue_1.sqlite", "INSERT INTO queued_items VALUES (?)", (identity,))
     bridge.save_state(project, state)
-    # If a missing guard falls through, all dispatch/wait effects stay synthetic.
-    launcher = Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr=""))
-    monkeypatch.setattr(bridge.subprocess, "run", launcher)
-    monkeypatch.setattr(bridge, "wait_for_turn_outcome", Mock(return_value=0))
-    code = bridge.cmd_run(run_args(bridge, project))
+    args = run_args(bridge, project)
+    args.message = ""  # Exercise the real task-file path: guards must precede archiving.
+    round_files = list((bridge.bridge_dir(project) / "rounds").iterdir())
+    bridge.discover_codex_exe.reset_mock()
+    code = bridge.cmd_run(args)
     assert code == expected_code
-    launcher.assert_not_called()
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == expected_status
+    assert report["thread_id"] == identity
+    if guard == "stagnation":
+        assert "2/2" in report["alerts"][0]
+        assert "reset" in report["next_step_hint"] and "user approval" in report["next_step_hint"]
+    elif guard == "pending":
+        assert "round 1" in report["alerts"][0] and "earlier-turn" in report["alerts"][0]
+        assert "wait" in report["next_step_hint"] and "--force" in report["next_step_hint"]
+    else:
+        assert report["queued_items"] == 1 and "1 queued" in report["alerts"][0]
+        assert "wait" in report["next_step_hint"]
+    bridge.subprocess.run.assert_not_called()
+    bridge.discover_codex_exe.assert_not_called()
+    assert bridge.load_state(project) == state
+    assert list((bridge.bridge_dir(project) / "rounds").iterdir()) == round_files
+
+
+@pytest.mark.parametrize("guard,expected_code", [("stagnation", 2), ("pending", 0), ("queue", 0), ("active", 0)])
+def test_force_bypasses_only_concurrency_guards(bridge, bound_project, store, monkeypatch, capsys, guard, expected_code):
+    project, identity = bound_project
+    state = bridge.load_state(project)
+    if guard == "stagnation":
+        state["stagnant_rounds"] = state["stagnant_limit"]
+    elif guard == "pending":
+        state["pending_run"] = {"round": 1, "pending_turn_id": "previous"}
+    elif guard == "queue":
+        store.execute("queue_1.sqlite", "INSERT INTO queued_items VALUES (?)", (identity,))
+    else:
+        store.turn(identity, status="inProgress")
+    bridge.save_state(project, state)
+    launcher = Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr=""))
+    observer = Mock(return_value=0)
+    monkeypatch.setattr(bridge.subprocess, "run", launcher)
+    monkeypatch.setattr(bridge, "wait_for_turn_outcome", observer)
+    assert bridge.cmd_run(run_args(bridge, project, "--force")) == expected_code
+    if expected_code == 2:
+        assert json.loads(capsys.readouterr().out)["status"] == "STAGNATION_DETECTED"
+        launcher.assert_not_called()
+        observer.assert_not_called()
+        assert bridge.load_state(project) == state
+    else:
+        launcher.assert_called_once()
+        assert launcher.call_args.args[0][1:4] == ["queue", "--thread", identity]
+        observer.assert_called_once()
+        persisted = bridge.load_state(project)
+        assert persisted["round"] == state["round"] + 1
+        assert persisted["pending_run"]["pending_turn_id"] is None
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_nonpositive_stagnation_limit_does_not_block_idle_dry_run(bridge, bound_project, capsys, limit):
+    project, _ = bound_project
+    state = bridge.load_state(project)
+    state.update(stagnant_limit=limit, stagnant_rounds=3)
+    bridge.save_state(project, state)
+    assert bridge.cmd_run(run_args(bridge, project, "--dry-run")) == 0
+    assert "DRY RUN" in capsys.readouterr().out
+    bridge.subprocess.run.assert_not_called()
     assert bridge.load_state(project) == state
 
 

@@ -1,6 +1,12 @@
+<div align="center">
+
+<img src="./docs/images/banner.png" alt="codex-pair banner" width="100%" />
+
 # codex-pair
 
-双屏结对编程桥接工具：Antigravity 负责规划和审查，Codex Desktop 按有明确边界的任务单实现并运行验收。
+**两个智能体，一份清晰任务单，一份可核验的结果。**
+
+Antigravity 规划与审查，Codex Desktop 实现与测试，桥接脚本为每轮协作限定范围并保留恢复入口。
 
 [English](./README.md) | **简体中文**
 
@@ -9,18 +15,40 @@
 [![Zero Dependencies](https://img.shields.io/badge/runtime-stdlib--only-blue)](./scripts/codex_bridge.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](./LICENSE)
 
+[快速开始](#quick-start) · [架构](#architecture) · [检测机制](#detection) · [CLI](#cli) · [退出码](#exit-codes) · [使用边界](#limitations)
+
+</div>
+
 ## 为什么选择 codex-pair / 核心原则
 
-当职责、范围和证据都清楚时，两个智能体可以有效协作。codex-pair 将协作组织为明确的轮次，避免无边界地互相发送提示词。
+- **一轮一份任务单。** 在本地 `task.md` 写清范围与必跑验收。
+- **职责清楚。** 一个智能体实现，另一个审查并独立验证。
+- **一次后台调用。** 通过 Antigravity 接收完成或审批通知。
+- **审批后继续。** `wait` 恢复同一轮观察，不重复发送任务。
+- **有边界的派发。** 轮数、停滞上限与 pending/活跃/队列守卫阻止意外循环。
+- **本地标准库工具。** 零第三方 Python 运行时依赖，桥接产物由 Git 忽略。
 
-1. **单写入者（Single Writer）。** Codex 负责业务代码修改；Antigravity 负责探索代码库、编写任务单、审查差异并独立运行验收，避免双方同时修改同一份实现。
-2. **任务单驱动（Spec-Driven Dispatch）。** 将目标、允许/禁止修改的文件、约束、必跑验收命令和汇报格式写入 `<project>/.codex-bridge/task.md`。桥接脚本只派发指向该文件的简短指令，不把完整任务单塞进 CLI 参数。
-3. **事件驱动的后台执行 / 外层零轮询。** Antigravity 启动一次后台 `run` 或 `wait`，等待命令完成通知，不反复调用状态工具。Python 桥接脚本内部仍每秒检查本地 Hook、SQLite 和 rollout 文件；这里的“零轮询”不表示脚本内部没有检查循环。
-4. **独立验收（Independent Verification）。** 智能体的最终消息是待核实的证据，不等于验收通过。接收一轮结果或编写下一轮任务单前，应检查实际改动并亲自执行指定命令。
-5. **硬熔断（Hard Circuit Breakers）。** 执行轮数上限，默认拒绝向活跃 Turn 派发，并在审批、超时、失败信号处停止。停滞检查发生在终态结算时；尚缺失的三项派发前守卫详见下文。
+### 协作方式对比
 
-状态、任务单和报告保存在 `.codex-bridge/`。自动生成的 `.gitignore` 含 `*`，使桥接产物不进入常规 Git 跟踪；它不会移除已经被跟踪的文件。没有可用 Git 仓库时，实际工作区变化报告回退为文件系统快照。
+| 关注点 | codex-pair | 手动复制粘贴 | 单智能体长对话循环 |
+| --- | --- | --- | --- |
+| 范围控制 | 可版本管理的任务单，明确文件与验收 | 手动传递并核对规格 | 范围保留在对话上下文中 |
+| 观察开销 | 一次后台命令与完成唤醒 | 手动检查进度、搬运结果 | 通常回到同一聊天查看更新 |
+| 审批中断恢复 | `wait` 继续当前轮次 | 手动衔接任务与结果 | 在同一智能体会话中继续 |
+| 独立验收 | 单独的审查者与明确命令 | 自行安排审查和验证 | 默认由同一智能体检查，除非增加审查者 |
+| 熔断保护 | 轮数/停滞上限与忙碌守卫 | 手动清单或约定 | 未增加控制时依赖提示词约定 |
 
+### 五条协作规则
+
+1. **单写入者：** Codex 修改业务代码，Antigravity 编写任务并审查。
+2. **任务单驱动：** 在 `task.md` 写入目标、文件范围、约束、验收命令和汇报格式。
+3. **事件驱动后台执行 / 外层零轮询：** 启动一次宿主后台命令，等待完成通知。
+4. **独立验收：** 接收结果前先检查改动并执行验收。
+5. **硬熔断：** 遇到上限、停滞、审批、超时或失败信号即停止，重置前取得用户指示。
+
+状态、任务单和报告位于 `.codex-bridge/`，其自动生成的 `.gitignore` 含 `*`。不在 Git 仓库中时，工作区变化报告回退为文件系统快照。
+
+<a id="architecture"></a>
 ## 架构与结对循环
 
 ```mermaid
@@ -58,6 +86,7 @@ sequenceDiagram
 
 桥接脚本返回报告和进程退出码；后台命令唤醒由 Antigravity 宿主提供，脚本本身不发送桌面通知，也不会授予权限。
 
+<a id="detection"></a>
 ## 三层完成与审批检测
 
 | 层级 | 来源与行为 |
@@ -72,6 +101,37 @@ sequenceDiagram
 
 Hook 会清洗事件文件名，并将 `tool_input` 截断到 600 字符、最终消息片段截断到 1,200 字符，再添加截断后缀。日志仍可能包含命令输入、路径和消息片段，并不执行凭据脱敏。请勿发布私人日志；分享前将凭据替换为 `<REDACTED>`。
 
+<details open>
+<summary>可以逐项核查的终端报告</summary>
+
+以下为使用虚构会话、文件和耗时的格式示例。Git 工作区会显示 `GIT GROUND TRUTH`；此处展示文件系统回退报告。
+
+```text
+=== CODEX BRIDGE REPORT ===
+STATUS: COMPLETED
+ROUND: 2/5
+THREAD: 00000000-0000-4000-8000-000000000001 (demo-project)
+DURATION_SEC: 3.2
+SIGNAL_SOURCE: sqlite
+CODE_CHANGED: True
+
+--- CODEX FINAL MESSAGE ---
+Implemented the scoped change and ran its verification.
+
+--- COMMANDS EXECUTED (1/1) ---
+- [exit=0 | 1200ms] python -m pytest -q
+
+--- WORKSPACE FILE CHANGES (non-git snapshot) ---
+added: tests/test_example.py
+modified: src/example.py
+
+--- NEXT STEP HINT ---
+Independently inspect the changes and run the specified checks.
+```
+
+</details>
+
+<a id="quick-start"></a>
 ## 快速开始与配置
 
 ### 前置条件与源码获取
@@ -147,6 +207,7 @@ python $BRIDGE reset --project "$PROJECT" --max-rounds 5
 
 Antigravity 编排应遵循 [SKILL.md](./SKILL.md) 的宿主 `run_command` 设置：`IsDaemon=false`、`WaitMsBeforeAsync=5000`、`NotificationTimeoutSeconds=660`。启动一次 `run`/`wait`，后台化后停止轮询工具，等待宿主唤醒审查者。这些是宿主工具参数，不是 Python CLI 开关。提高桥接超时值时，应同步调整宿主通知窗口。
 
+<a id="cli"></a>
 ## CLI 命令参考
 
 六个子命令的调用形式均为 `python scripts/codex_bridge.py COMMAND ...`，可使用 `--help` 或 `COMMAND --help` 查看解析器帮助。时间单位均为秒。
@@ -157,13 +218,14 @@ Antigravity 编排应遵循 [SKILL.md](./SKILL.md) 的宿主 `run_command` 设�
 | `bind` | 必填 `--thread`；`--project .`；`--max-rounds 5`；`--timeout 600`；`--idle-timeout 240`；`--queue-start-timeout 45`；`--stagnant-limit 2`。创建或替换绑定状态，仅在任务单缺失时创建模板。 |
 | `status` | `--project .`；`--json` 默认为 false。显示绑定、计数、pending 标志、最新 Turn、队列数量、可执行文件/Hook 发现结果及工作区证据。 |
 | `reset` | `--project .`；`--max-rounds` 默认不改原上限。重置轮数、停滞和错误计数并清除 pending，保留已绑定会话；不会取消 Desktop Turn 或清空真实队列。 |
-| `run` | `--project .`；`--task-file ""` 表示使用 `.codex-bridge/task.md`；`--message ""` 可替换任务单流程；`--timeout`、`--idle-timeout` 默认继承绑定设置。布尔开关均默认 false：`--no-resume`、`--force`、`--dry-run`、`--json`。`--force` 仅绕过活跃 Turn 检查，不绕过轮数上限。 |
+| `run` | `--project .`；`--task-file ""` 表示使用 `.codex-bridge/task.md`；`--message ""` 可替换任务单流程；`--timeout`、`--idle-timeout` 默认继承绑定设置。布尔开关均默认 false：`--no-resume`、`--force`、`--dry-run`、`--json`。`--force` 绕过 pending/活跃/队列检查，不能绕过轮数或停滞上限。 |
 | `wait` | `--project .`；`--timeout`、`--idle-timeout` 默认继承绑定设置；`--json` 默认为 false。不重新派发，仅恢复观察当前任务；队列启动超时沿用绑定设置。 |
 
 会话解析支持精确 UUID、精确 `/rename` 名称、精确标题、至少六字符且唯一的 UUID 前缀，或唯一的活跃会话名称/标题子串。前缀或子串有歧义时会报错；精确名称/标题存在多个结果时，优先未归档会话，再取最近更新项。
 
 `run` 调用 `codex queue --thread ... --resume --message ...`，`--no-resume` 可移除 `--resume`。入队子进程超时为 60 秒。绑定默认设置为：总等待 600 秒、无活动等待 240 秒、新 Turn 启动等待 45 秒，连续停滞终态轮次上限为 2。这些超时不会在桥接返回后强制结束 Codex 任务；超时或审批退出会保留 pending，供 `wait` 恢复。
 
+<a id="exit-codes"></a>
 ## 退出码与状态参考
 
 应同时检查进程退出码、报告 `status` 与 `alerts`；部分工具命令只输出普通文本或 JSON 摘要，不含 `STATUS` 字段。
@@ -172,35 +234,55 @@ Antigravity 编排应遵循 [SKILL.md](./SKILL.md) 的宿主 `run_command` 设�
 | --- | --- | --- |
 | `0` | `COMPLETED`；工具命令成功、dry run，或无待处理任务的 `wait` 也可返回 0，且不含状态报告。 | 独立验收完成结果；开始下一轮前检查告警。 |
 | `1` | 已处理的配置/输入问题，例如绑定、项目、任务文件缺失，`bind` 会话选择无效或找不到可执行文件；通常输出 `ERROR:`，没有结构化状态。 | 修正配置或任务单，不应视作任务完成。 |
-| `2` | `CIRCUIT_BREAKER_MAX_ROUNDS`；终态报告为 `COMPLETED` 但包含 `STAGNATION_DETECTED` 告警时，也可返回 2。 | 停止自动派发，取得用户同意后才可 `reset`。 |
-| `3` | `THREAD_BUSY`、`NEED_HUMAN_APPROVAL`、`QUEUED_NOT_STARTED`、`IDLE_TIMEOUT`、`TIMEOUT`。 | 检查 Desktop 和报告，请用户完成必要操作，再对已有任务执行 `wait`。 |
+| `2` | `CIRCUIT_BREAKER_MAX_ROUNDS` 或派发前的 `STAGNATION_DETECTED`；终态 `COMPLETED` 含停滞告警时也可返回 2。 | 停止自动派发，取得用户同意后才可 `reset`；`--force` 无法绕过这些上限。 |
+| `3` | 活跃 Turn、未结轮次或非空队列对应的 `THREAD_BUSY`，以及 `NEED_HUMAN_APPROVAL`、`QUEUED_NOT_STARTED`、`IDLE_TIMEOUT`、`TIMEOUT`。 | 检查 Desktop 和报告，请用户完成必要操作，再对已有任务执行 `wait`。 |
 | `4` | `QUEUE_FAILED`、`CODEX_FAILED`、`CODEX_INTERRUPTED`。 | 检查入队输出或错误详情，重试前与用户确认。 |
 
-当前实现中的 `STAGNATION_DETECTED`、`MAX_ROUNDS_REACHED` 是**告警**，不是独立的 `status` 值。某轮完成时触及轮数上限会添加 `MAX_ROUNDS_REACHED`，不一定改变退出码 0；下一次 `run` 才会被阻止。停滞会将成功终态退出码改为 2，失败或中断仍保持 4。Argparse 参数用法错误也可退出 2，但没有熔断报告；未捕获的运行时异常不保证输出结构化报告。
+`STAGNATION_DETECTED` 既是派发前状态，也是终态停滞告警。派发前检查在 `stagnant_limit > 0` 且计数达到该阈值时触发。`MAX_ROUNDS_REACHED` 仍是告警：完成某轮时达到上限会添加它，不一定改变退出码 0，下一次 `run` 才会被阻止。终态停滞将成功退出码改为 2，失败或中断仍保持 4。Argparse 参数用法错误也可退出 2，但没有熔断报告；未捕获的运行时异常可能输出 traceback，而非结构化报告。
 
+<a id="limitations"></a>
 ## 平台范围与已知限制
 
-本集成面向 **Windows + Codex Desktop**，已用于真实项目。Ubuntu/Windows 测试矩阵覆盖隔离的 Python 行为，并不证明每个平台都完成了真实 Desktop 接入验证；可执行文件发现和路径处理仍含 Windows 特有假设。
+**Desktop 接入已在 Windows 实机验证。** CI 覆盖 Ubuntu 与 Windows 上隔离的 Python 行为，可执行文件发现和路径处理仍包含 Windows 特有假设。
 
-桥接脚本依赖 Codex Desktop 内部 SQLite schema 与本地入队 CLI，上游字段或命令变化可能需要适配。旧版 JSONL 仅提供有限回退，不保证兼容所有 Desktop 版本或压缩日志。`hooks_installed()` 仅检查两个事件键是否存在，并不验证所有配置命令是否正确。
+**Desktop 本地 schema 是集成边界。** 上游 SQLite 或入队 CLI 变化可能需要适配。旧版 JSONL 支持未压缩的完成事件回退；`hooks_installed()` 检查事件键，配置时仍需核对实际 Hook 命令。
 
-以下三项派发前守卫**尚未实现**，已在 [test_codex_bridge.py](./tests/test_codex_bridge.py) 中通过严格预期失败跟踪：
+### 派发保护
 
-| 缺失守卫 | 当前行为 / 使用影响 |
-| --- | --- |
-| 派发前检查 `stagnant_rounds >= stagnant_limit` | 检查发生在终态轮次结算时，而非 `cmd_run` 入口；调用者忽略前一轮退出码后仍可能继续派发。 |
-| 已有 `pending_run` | 新的 `run` 不会因此直接拒绝；再次成功派发可能替换旧 pending 记录，应通过 `wait` 恢复已有任务。 |
-| `queued_items` 非空 | `status` 和队列启动超时报告会显示数量，但仅队列非空并不会阻止再次派发。 |
+| `cmd_run` 派发前守卫 | 结果 | `--force` |
+| --- | --- | --- |
+| 达到轮数上限 | `CIRCUIT_BREAKER_MAX_ROUNDS`，exit 2 | 不可绕过 |
+| 停滞达到正数配置阈值 | `STAGNATION_DETECTED`，exit 2 | 不可绕过 |
+| 已有 `pending_run` | `THREAD_BUSY`，exit 3 | 可显式绕过 |
+| 最新 Turn 为 `inProgress` | `THREAD_BUSY`，exit 3 | 可显式绕过 |
+| 当前会话在 `queue_1.sqlite` 的队列非空 | `THREAD_BUSY`，exit 3 | 可显式绕过 |
 
-严格 `xfail` 保持缺陷可见，修复后出现意外通过时会让测试失败，提醒移除或调整标记。CI 通过不意味着这些守卫已经存在。每个项目仅使用一个编排者，并遵守每次返回的停止、审批或失败信号。状态文件采用原子替换，但没有跨进程派发锁。
+拒绝派发时，已持久化的状态和任务归档保持不变。`--force` 表示明确允许在已有工作时追加消息，并可能替换桥接 pending 记录；它不会批准权限或取消此前任务。[test_codex_bridge.py](./tests/test_codex_bridge.py) 覆盖守卫及 force 行为。
 
-其他边界：默认任务单封装为中文，英文指令可通过 `--message` 提供；dry run 可能写任务归档；reset 清除桥接 pending 但不会取消真实任务；非 Git 工作区指纹基于文件大小和修改时间，不逐个哈希文件正文。完成信号与报告中的命令不能代替代码审查和验收。
+每个项目使用一个编排者：状态替换是原子的，但没有跨进程派发锁。若队列项尚未启动且没有 pending 记录，请先检查 Desktop；`wait` 仅能恢复 pending 或附着到 `inProgress` Turn。
+
+<details>
+<summary>执行与恢复细节</summary>
+
+- Antigravity 外层通过一次后台命令等待完成唤醒，桥接脚本内部仍每秒检查本地文件和 SQLite。
+- 默认任务单封装为中文，`--message` 可提供自定义英文指令。
+- 空闲状态的 `--dry-run` 不改变计数，但可能归档任务；同样受派发守卫保护。
+- reset 清除桥接 pending，不会取消真实工作或清空队列。
+- 非 Git 指纹基于文件大小和修改时间，不逐个哈希正文。
+- `.codex-bridge/.gitignore` 防止新增桥接产物进入常规跟踪，不会取消已有文件的跟踪。
+- Hook/旧版日志提供的明细少于 SQLite，应检查实际改动并独立运行验收命令。
+
+</details>
 
 ## 仓库结构与开发
 
 ```text
 codex-pair/
 ├── SKILL.md                      # Antigravity 编排流程
+├── .gitattributes                # 文本 LF 换行与 PNG 二进制标记
+├── docs/images/
+│   ├── banner.png                # README 首屏横幅
+│   └── social-preview.png        # 仓库分享图片
 ├── scripts/
 │   ├── codex_bridge.py            # 派发、观察、状态与报告
 │   └── codex_hook.py              # fail-open 生命周期事件记录
@@ -229,7 +311,7 @@ python -m py_compile scripts/codex_bridge.py scripts/codex_hook.py
 pytest -q
 ```
 
-[CI](https://github.com/TanGitHub0620/codex-pair/actions/workflows/ci.yml) 配置 `ubuntu-latest` / `windows-latest` × Python `3.11` / `3.13`，先语法编译，再运行 `python -m pytest -q`。测试使用临时 `CODEX_HOME` 与合成 SQLite，绝不读取真实 `~/.codex` 数据库。桥接进程调用与发现逻辑使用 mock，真实子进程冒烟仅运行 Hook，并使用临时 `CODEX_HOME`。虚拟时钟避免真实的审批或超时睡眠；三项严格 `xfail` 跟踪上述守卫缺口。
+[CI](https://github.com/TanGitHub0620/codex-pair/actions/workflows/ci.yml) 配置 `ubuntu-latest` / `windows-latest` × Python `3.11` / `3.13`，先语法编译，再运行 `python -m pytest -q`。测试使用临时 `CODEX_HOME` 与合成 SQLite，绝不读取真实 `~/.codex` 数据库。桥接进程调用与发现逻辑使用 mock，真实子进程冒烟仅运行 Hook，并使用临时 `CODEX_HOME`。虚拟时钟避免真实的审批或超时睡眠；派发守卫测试断言退出码、报告状态、拒绝时状态/归档不变，以及显式 force 的语义。
 
 ## 实战案例与许可证
 
