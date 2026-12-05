@@ -1,0 +1,21 @@
+[project]
+name = "codex-pair"
+version = "0.1.0"
+description = "Split-screen multi-agent pair programming bridge between Antigravity (Gemini) and Codex Desktop with lifecycle hooks, SQLite turn verification, and hard circuit breakers"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "TanGitHub0620" }]
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["codex", "antigravity", "gemini", "multi-agent", "pair-programming", "hooks", "agent-skill", "workflow"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://github.com/TanGitHub0620/codex-pair"
+Repository = "https://github.com/TanGitHub0620/codex-pair"
+Issues = "https://github.com/TanGitHub0620/codex-pair/issues"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

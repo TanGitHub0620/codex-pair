@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python <PATH_TO_CODEX_PAIR>/scripts/codex_hook.py --event Stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python <PATH_TO_CODEX_PAIR>/scripts/codex_hook.py --event PermissionRequest",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
